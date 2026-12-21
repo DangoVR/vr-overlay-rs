@@ -1,0 +1,50 @@
+{
+  "action_sets": [
+    {
+      "name": "/actions/timer",
+      "usage": "single"
+    }
+  ],
+  "actions": [
+    {
+      "name": "/actions/timer/in/aim",
+      "type": "pose"
+    },
+    {
+      "name": "/actions/timer/in/click",
+      "type": "boolean"
+    },
+    {
+      "name": "/actions/timer/out/haptic",
+      "type": "vibration",
+      "requirement": "optional"
+    }
+  ],
+  "default_bindings": [
+    {
+      "controller_type": "generic",
+      "binding_url": "generic.json"
+    },
+    {
+      "controller_type": "knuckles",
+      "binding_url": "knuckles.json"
+    },
+    {
+      "controller_type": "oculus_touch",
+      "binding_url": "oculus_touch.json"
+    },
+    {
+      "controller_type": "vive_controller",
+      "binding_url": "vive_controller.json"
+    }
+  ],
+  "localization": [
+    {
+      "language_tag": "en_US",
+      "/actions/timer": "Break timer",
+      "/actions/timer/in/aim": "Point at the panel",
+      "/actions/timer/in/click": "Select",
+      "/actions/timer/out/haptic": "Button vibration"
+    }
+  ]
+}

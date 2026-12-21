@@ -1,0 +1,31 @@
+{
+  "name": "break-timer",
+  "cssVars": {
+    "light": {
+      "background": "#F6F9F8",
+      "foreground": "#102623",
+      "muted-foreground": "#405D58",
+      "primary": "#006757",
+      "primary-hover": "#007663",
+      "primary-active": "#004C41",
+      "primary-foreground": "#FFFFFF",
+      "secondary": "#DCE8E5",
+      "secondary-hover": "#CBDDD9",
+      "secondary-active": "#B1CEC8",
+      "ring": "#192F5D"
+    },
+    "dark": {
+      "background": "#101C1D",
+      "foreground": "#F0F8F6",
+      "muted-foreground": "#AAC6C1",
+      "primary": "#7CE5C9",
+      "primary-hover": "#A7F4DD",
+      "primary-active": "#52BDA5",
+      "primary-foreground": "#092D27",
+      "secondary": "#293F41",
+      "secondary-hover": "#395456",
+      "secondary-active": "#486669",
+      "ring": "#FFE0A0"
+    }
+  }
+}
