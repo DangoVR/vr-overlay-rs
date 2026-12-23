@@ -1,5 +1,5 @@
 use nsh_core::{
-    Borders, Color, CornerRadii, Corners, NodeId, ObjectPosition, Point, Points, ROOT_ID,
+    Borders, ClipPath, Color, CornerRadii, Corners, NodeId, ObjectPosition, Point, Points, ROOT_ID,
     ResizeMode, Size,
     shape::{self, Segment},
 };
@@ -52,10 +52,7 @@ impl Scene {
                     !effects.filters.is_empty()
                         || !effects.backdrop_filters.is_empty()
                         || !effects.mask_images.is_empty()
-                        || effects
-                            .clip_path
-                            .as_ref()
-                            .is_some_and(|path| !path.resolve(node.frame.size).1.is_zero())
+                        || effects.clip_path.as_ref().is_some_and(needs_mask)
                 })
             {
                 return None;
@@ -84,6 +81,10 @@ impl Scene {
     }
 }
 
+fn needs_mask(path: &ClipPath) -> bool {
+    !matches!(path, ClipPath::Inset(inset) if inset.radii == Corners::default())
+}
+
 struct Painter<'a> {
     scene: &'a Scene,
     scale: f32,
@@ -100,7 +101,7 @@ impl Painter<'_> {
         }
         let frame = node.placed(parent);
         let style = &node.style;
-        let path = style.clip_path().map(|clip| clip.resolve(frame.size));
+        let path = style.clip_path();
         let rounded = style.radii().fit(frame.size);
         let group = node.opacity() < 1.0
             && (!node.children.is_empty()
@@ -121,8 +122,8 @@ impl Painter<'_> {
         } else {
             node.overflow.map_or(frame, |area| area + frame.origin)
         };
-        if let Some((bounds, _)) = path {
-            extent = extent.intersect(&(bounds + frame.origin));
+        if let Some(clip) = path {
+            extent = extent.intersect(&(clip.bounds(frame.size) + frame.origin));
         }
         let Some(area) = pixels(extent, self.scale, target) else {
             return;
@@ -154,12 +155,22 @@ impl Painter<'_> {
             *clip = clip.translate(area.x(), area.y()).unwrap();
         }
         if clip_contents && !rounded.is_zero() {
-            mask_layer(&mut layer, local, rounded, self.scale);
+            let shape = outline(local, rounded, self.scale);
+            mask_layer(&mut layer, shape, FillRule::Winding);
         }
-        if let Some((bounds, radii)) = path
-            && !radii.is_zero()
+        if let Some(clip) = path
+            && needs_mask(clip)
         {
-            mask_layer(&mut layer, bounds + local.origin, radii, self.scale);
+            let mut shape = PathBuilder::new();
+            clip.outline(
+                local.size,
+                &mut segments(&mut shape, local.origin, self.scale),
+            );
+            let rule = match clip.fill_rule() {
+                nsh_core::canvas::FillRule::NonZero => FillRule::Winding,
+                nsh_core::canvas::FillRule::EvenOdd => FillRule::EvenOdd,
+            };
+            mask_layer(&mut layer, shape, rule);
         }
         let paint = PixmapPaint {
             opacity: node.opacity(),
@@ -327,20 +338,19 @@ fn append(
         corners,
         continuous,
         false,
-        &mut |segment| match segment {
-            Segment::Move(p) => path.move_to(p.x.0 * scale, p.y.0 * scale),
-            Segment::Line(p) => path.line_to(p.x.0 * scale, p.y.0 * scale),
-            Segment::Cubic([a, b, p]) => path.cubic_to(
-                a.x.0 * scale,
-                a.y.0 * scale,
-                b.x.0 * scale,
-                b.y.0 * scale,
-                p.x.0 * scale,
-                p.y.0 * scale,
-            ),
-            Segment::Close => path.close(),
-        },
+        &mut segments(path, Point::default(), scale),
     );
+}
+
+fn segments(path: &mut PathBuilder, origin: Point<Points>, scale: f32) -> impl FnMut(Segment) + '_ {
+    let x = move |p: Point<Points>| (p.x.0 + origin.x.0) * scale;
+    let y = move |p: Point<Points>| (p.y.0 + origin.y.0) * scale;
+    move |segment| match segment {
+        Segment::Move(p) => path.move_to(x(p), y(p)),
+        Segment::Line(p) => path.line_to(x(p), y(p)),
+        Segment::Cubic([a, b, p]) => path.cubic_to(x(a), y(a), x(b), y(b), x(p), y(p)),
+        Segment::Close => path.close(),
+    }
 }
 
 fn fill(target: &mut Pixmap, frame: Frame, radii: CornerRadii, scale: f32, paint: &Paint<'_>) {
@@ -358,12 +368,12 @@ fn fill(target: &mut Pixmap, frame: Frame, radii: CornerRadii, scale: f32, paint
     }
 }
 
-fn mask_layer(layer: &mut Pixmap, frame: Frame, radii: CornerRadii, scale: f32) {
-    if let Some(path) = outline(frame, radii, scale).finish() {
-        let mut mask = Mask::new(layer.width(), layer.height()).unwrap();
-        mask.fill_path(&path, FillRule::Winding, true, Transform::identity());
-        layer.apply_mask(&mask);
+fn mask_layer(layer: &mut Pixmap, shape: PathBuilder, rule: FillRule) {
+    let mut mask = Mask::new(layer.width(), layer.height()).unwrap();
+    if let Some(path) = shape.finish() {
+        mask.fill_path(&path, rule, true, Transform::identity());
     }
+    layer.apply_mask(&mask);
 }
 
 fn border(

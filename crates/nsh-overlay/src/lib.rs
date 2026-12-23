@@ -6,7 +6,7 @@
 //!
 //! # Running the standalone timer example
 //!
-//! From the repository root with NSH CLI 0.10.1 on `PATH`:
+//! From the repository root with NSH CLI 0.11.0 on `PATH`:
 //!
 //! ```sh
 //! nsh build crates/nsh-overlay/examples/timer --out target/timer

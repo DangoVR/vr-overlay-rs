@@ -25,7 +25,7 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 ```
 
-[CI](.github/workflows/checks.yml) also runs these checks on Linux and Windows with NSH CLI 0.10.1 on `PATH`. Install `fonts-noto-cjk` on Ubuntu for regional shaping coverage. The font test skips missing families.
+[CI](.github/workflows/checks.yml) also runs these checks on Linux and Windows with NSH CLI 0.11.0 on `PATH`. Install `fonts-noto-cjk` on Ubuntu for regional shaping coverage. The font test skips missing families.
 
 ```sh
 nsh check crates/nsh-overlay/examples/timer

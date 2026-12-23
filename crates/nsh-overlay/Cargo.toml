@@ -19,10 +19,10 @@ undocumented_unsafe_blocks = "deny"
 [dependencies]
 cosmic-text = "0.19"
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
-openvr-overlay = { path = "../openvr-overlay", version = "0.1.0" }
-nsh-base = { version = "=0.10.1", default-features = false }
-nsh-core = "=0.10.1"
-nsh-engine = { version = "=0.10.1", default-features = false, features = ["js-core", "shader"] }
+openvr-overlay = { path = "../openvr-overlay", version = "0.1.1" }
+nsh-base = { version = "=0.11.0", default-features = false }
+nsh-core = "=0.11.0"
+nsh-engine = { version = "=0.11.0", default-features = false, features = ["js-core", "shader"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", default-features = false, features = [
@@ -36,5 +36,5 @@ windows = { version = "0.62", default-features = false, features = [
 ] }
 
 [dev-dependencies]
-nsh-gpu = "=0.10.1"
+nsh-gpu = "=0.11.0"
 tiny-skia = "0.12"

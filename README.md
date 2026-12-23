@@ -14,7 +14,7 @@ Rust libraries for SteamVR overlays on Windows and Linux. Submit your own textur
 Run this in your Rust project, replacing `openvr-overlay` with the crate you need:
 
 ```sh
-cargo add openvr-overlay --git https://github.com/DangoVR/vr-overlay-rs.git --tag v0.1.0
+cargo add openvr-overlay --git https://github.com/DangoVR/vr-overlay-rs.git --tag v0.1.1
 ```
 
 If you use more than one crate, keep them on the same Git tag so Cargo resolves a single copy of `openvr-overlay` and its OpenVR client guard.
@@ -25,7 +25,7 @@ Only `nsh-overlay` depends on NSH. It re-exports `nsh_overlay::engine` and `nsh_
 
 The [timer](crates/nsh-overlay/examples/timer/App.tsx) is a five-minute countdown with Start, Pause, Resume, and Reset controls. The [Rust host](crates/nsh-overlay/examples/panel.rs) can save its first frame as a PNG without loading OpenVR.
 
-Use the [pinned Rust toolchain](rust-toolchain.toml) and put the [NSH CLI](https://nsh.dev/) 0.10.1 on `PATH`. Run these commands from the repository root:
+Use the [pinned Rust toolchain](rust-toolchain.toml) and put the [NSH CLI](https://nsh.dev/) 0.11.0 on `PATH`. Run these commands from the repository root:
 
 ```sh
 nsh build crates/nsh-overlay/examples/timer --out target/timer

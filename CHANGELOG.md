@@ -1,5 +1,9 @@
 # Changelog
 
+## [v0.1.1](https://github.com/DangoVR/vr-overlay-rs/releases/tag/v0.1.1) (2026-12-23)
+
+- `nsh-overlay` supports Native Shell 0.11.0, including polygon clips on windowless surfaces.
+
 ## [v0.1.0](https://github.com/DangoVR/vr-overlay-rs/releases/tag/v0.1.0) (2026-12-21)
 
 Initial release for SteamVR on Windows and Linux.

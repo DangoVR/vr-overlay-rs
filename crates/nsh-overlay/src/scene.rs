@@ -251,7 +251,7 @@ impl Scene {
                 area = area.intersect(&Frame::new(Point::default(), node.frame.size));
             }
             if let Some(clip) = node.style.clip_path() {
-                area = area.intersect(&clip.resolve(node.frame.size).0);
+                area = area.intersect(&clip.bounds(node.frame.size));
             }
             if area.is_empty() {
                 return false;
@@ -343,7 +343,7 @@ impl Scene {
             if point.is_some_and(|p| !path.contains(frame.size, p - frame.origin)) {
                 return None;
             }
-            clip = clip.intersect(&(path.resolve(frame.size).0 + frame.origin));
+            clip = clip.intersect(&(path.bounds(frame.size) + frame.origin));
         }
         if clip.is_empty() || point.is_some_and(|p| !clip.contains(&p)) {
             return None;
@@ -592,6 +592,31 @@ mod tests {
         scene.draw(&mut canvas, 2.0, &GpuViews::new(PixelFormat::Rgba));
         assert_eq!(canvas.pixel(20, 10).unwrap().red(), 255);
         assert_eq!(canvas.pixel(30, 10).unwrap().alpha(), 0);
+    }
+
+    #[test]
+    fn polygon_hole_clips_child_pixels_and_hits_and_requires_readback() {
+        let mut scene = mounted();
+        let mut style = nsh_core::Style::default();
+        style
+            .set(
+                "clipPath",
+                nsh_core::StyleValue::Str(
+                    "polygon(evenodd, 10% 10%, 90% 10%, 90% 90%, 10% 90%, 10% 10%, \
+                     30% 30%, 70% 30%, 70% 70%, 30% 70%, 30% 30%)",
+                ),
+            )
+            .unwrap();
+        scene.node_mut(2).unwrap().style = style.view;
+        scene.node_mut(4).unwrap().style.background_color = Color(0xff0000ff);
+
+        assert!(scene.split(4, 2.0, [60, 20]).is_none());
+        let mut canvas = Pixmap::new(60, 20).unwrap();
+        scene.draw(&mut canvas, 2.0, &GpuViews::new(PixelFormat::Rgba));
+        assert_eq!(canvas.pixel(20, 4).unwrap().red(), 255);
+        assert_eq!(scene.hit([10.0, 2.0]).unwrap().id, 4);
+        assert_eq!(canvas.pixel(20, 10).unwrap().alpha(), 0);
+        assert!(scene.hit([10.0, 5.0]).is_none());
     }
 
     #[test]
