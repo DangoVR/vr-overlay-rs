@@ -17,7 +17,7 @@ Pair each successful owned initialization with one shutdown, including on interf
 
 ## Checks
 
-Run all commands from the workspace root. `rust-toolchain.toml` pins Rust 1.100.0 with `rustfmt` and Clippy. To test a single crate, replace `--workspace` in the test command with `-p <crate>`.
+Run all commands from the workspace root. `rust-toolchain.toml` selects stable Rust with `rustfmt` and Clippy. To test a single crate, replace `--workspace` in the test command with `-p <crate>`.
 
 ```sh
 cargo fmt --all --check

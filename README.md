@@ -25,7 +25,7 @@ Only `nsh-overlay` depends on NSH. It re-exports `nsh_overlay::engine` and `nsh_
 
 The [timer](crates/nsh-overlay/examples/timer/App.tsx) is a five-minute countdown with Start, Pause, Resume, and Reset controls. The [Rust host](crates/nsh-overlay/examples/panel.rs) can save its first frame as a PNG without loading OpenVR.
 
-Use the [pinned Rust toolchain](rust-toolchain.toml) and put the [NSH CLI](https://nsh.dev/) 0.11.0 on `PATH`. Run these commands from the repository root:
+Use the [stable Rust toolchain](rust-toolchain.toml) and put the [NSH CLI](https://nsh.dev/) 0.11.0 on `PATH`. Run these commands from the repository root:
 
 ```sh
 nsh build crates/nsh-overlay/examples/timer --out target/timer
