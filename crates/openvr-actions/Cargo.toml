@@ -14,4 +14,4 @@ undocumented_unsafe_blocks = "deny"
 
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
 libloading = "0.8"
-openvr-overlay = { path = "../openvr-overlay", version = "0.1.1" }
+openvr-overlay = { path = "../openvr-overlay", version = "0.2.0" }

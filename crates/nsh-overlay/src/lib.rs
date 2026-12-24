@@ -129,6 +129,36 @@ fn gpu_views() -> GpuViews {
     gpu
 }
 
+#[cfg(any(windows, target_os = "linux"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GpuTransition {
+    NeedDispatch(Instant),
+    WaitingFrame(Instant),
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+impl GpuTransition {
+    fn started_at(self) -> Instant {
+        match self {
+            Self::NeedDispatch(since) | Self::WaitingFrame(since) => since,
+        }
+    }
+
+    fn advance(self, dispatched: bool, gpu_updated: bool, has_visible_gpu: bool) -> Option<Self> {
+        if !has_visible_gpu {
+            return None;
+        }
+        match self {
+            Self::NeedDispatch(since) => Some(if dispatched {
+                Self::WaitingFrame(since)
+            } else {
+                Self::NeedDispatch(since)
+            }),
+            Self::WaitingFrame(since) => (!gpu_updated).then_some(Self::WaitingFrame(since)),
+        }
+    }
+}
+
 /// One inline NSH root, its input focus and a reusable premultiplied RGBA8 frame.
 pub struct Surface {
     engine: LocalEngine<Fonts>,
@@ -153,6 +183,8 @@ pub struct Surface {
     sharing_failed: bool,
     #[cfg(any(windows, target_os = "linux"))]
     awaiting_gpu: Option<(NodeId, Instant)>,
+    #[cfg(any(windows, target_os = "linux"))]
+    awaiting_gpu_transition: Option<GpuTransition>,
     cursor_dirty: bool,
     submitted_dashboard: Option<bool>,
     dirty: bool,
@@ -235,6 +267,8 @@ impl Surface {
             sharing_failed: false,
             #[cfg(any(windows, target_os = "linux"))]
             awaiting_gpu: None,
+            #[cfg(any(windows, target_os = "linux"))]
+            awaiting_gpu_transition: None,
             cursor_dirty: false,
             submitted_dashboard: None,
             dirty: true,
@@ -319,6 +353,16 @@ impl Surface {
         self.deadline
     }
 
+    /// Defer the next OpenVR submission briefly until active GPU views produce a fresh frame.
+    ///
+    /// Call this when host-driven GPU renderer state changes alongside a UI transition so the
+    /// previous scene is not flashed on the first frame of the new screen.
+    #[cfg(any(windows, target_os = "linux"))]
+    pub fn wait_for_gpu_frame(&mut self) {
+        self.awaiting_gpu_transition = Some(GpuTransition::NeedDispatch(self.clock.now()));
+        self.dirty = true;
+    }
+
     /// Resize without resetting the mounted application's state.
     pub fn resize(&mut self, pixels: [u32; 2]) -> Result<(), String> {
         if pixels != self.pixels {
@@ -334,6 +378,7 @@ impl Surface {
             #[cfg(any(windows, target_os = "linux"))]
             {
                 self.awaiting_gpu = None;
+                self.awaiting_gpu_transition = None;
             }
             self.pixels = pixels;
             self.dirty = true;
@@ -355,6 +400,7 @@ impl Surface {
         #[cfg(any(windows, target_os = "linux"))]
         {
             self.awaiting_gpu = None;
+            self.awaiting_gpu_transition = None;
         }
         self.submitted_dashboard = None;
         self.deadline = None;
@@ -428,13 +474,81 @@ impl Surface {
         #[cfg(windows)]
         self.configure_sharing(adapter);
         let mut changed = self.dirty || self.cursor_dirty;
-        if self.gpu.wants_frame() {
-            self.gpu.tick(|_| changed = true);
+        #[cfg(any(windows, target_os = "linux"))]
+        let mut gpu_updated = false;
+        let gpu_dispatched = self.gpu.wants_frame();
+        if gpu_dispatched {
+            self.gpu.tick(|_| {
+                changed = true;
+                #[cfg(any(windows, target_os = "linux"))]
+                {
+                    gpu_updated = true;
+                }
+            });
         }
-        if self.request_frame || self.animator.wants_frames(|_| true) || self.gpu.wants_frame() {
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Some(transition) = self.awaiting_gpu_transition {
+            let has_visible_gpu = self.sources.keys().any(|&id| self.scene.visible(id));
+            self.awaiting_gpu_transition =
+                transition.advance(gpu_dispatched, gpu_updated, has_visible_gpu);
+        }
+        #[cfg(any(windows, target_os = "linux"))]
+        let waiting_gpu_transition = self.awaiting_gpu_transition.is_some();
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let waiting_gpu_transition = false;
+        if self.request_frame
+            || self.animator.wants_frames(|_| true)
+            || self.gpu.wants_frame()
+            || waiting_gpu_transition
+        {
             let next = now + nsh_core::time::FRAME;
             self.deadline = Some(self.deadline.map_or(next, |at| at.min(next)));
         }
         Ok(changed)
+    }
+}
+
+#[cfg(all(test, any(windows, target_os = "linux")))]
+mod transition_tests {
+    use super::GpuTransition;
+    use std::time::Instant;
+
+    #[test]
+    fn transition_ignores_pre_dispatch_stale_frame_and_clears_on_post_dispatch_frame() {
+        let start = Instant::now();
+        let state = GpuTransition::NeedDispatch(start);
+
+        // Tick 1 collects a previously queued frame before dispatching the new render.
+        let after_dispatch = state.advance(true, true, true);
+        assert_eq!(after_dispatch, Some(GpuTransition::WaitingFrame(start)));
+
+        // Still waiting while the worker renders the new pose.
+        let still_waiting = after_dispatch.unwrap().advance(true, false, true);
+        assert_eq!(still_waiting, Some(GpuTransition::WaitingFrame(start)));
+
+        // Worker finished and tick collected the fresh frame.
+        assert_eq!(still_waiting.unwrap().advance(false, true, true), None);
+    }
+
+    #[test]
+    fn transition_clears_immediately_when_no_gpu_view_is_visible() {
+        let start = Instant::now();
+        assert_eq!(
+            GpuTransition::NeedDispatch(start).advance(false, false, false),
+            None
+        );
+        assert_eq!(
+            GpuTransition::WaitingFrame(start).advance(false, false, false),
+            None
+        );
+    }
+
+    #[test]
+    fn transition_waits_for_dispatch_when_gpu_is_not_ready_yet() {
+        let start = Instant::now();
+        assert_eq!(
+            GpuTransition::NeedDispatch(start).advance(false, false, true),
+            Some(GpuTransition::NeedDispatch(start))
+        );
     }
 }

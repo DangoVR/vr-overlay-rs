@@ -14,7 +14,7 @@ Rust libraries for SteamVR overlays on Windows and Linux. Submit your own textur
 Run this in your Rust project, replacing `openvr-overlay` with the crate you need:
 
 ```sh
-cargo add openvr-overlay --git https://github.com/DangoVR/vr-overlay-rs.git --tag v0.1.1
+cargo add openvr-overlay --git https://github.com/DangoVR/vr-overlay-rs.git --tag v0.2.0
 ```
 
 If you use more than one crate, keep them on the same Git tag so Cargo resolves a single copy of `openvr-overlay` and its OpenVR client guard.

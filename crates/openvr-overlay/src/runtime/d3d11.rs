@@ -55,6 +55,10 @@ fn device_on(
     ))
 }
 
+/// Minimum ring depth so textures submitted to OpenVR are not overwritten while
+/// the compositor is asynchronously reading recent frames.
+const MIN_RING_FRAMES: usize = 4;
+
 /// Reusable D3D11 RGBA8 texture uploader with a ring buffer so textures retained
 /// by active OpenVR overlay handles are never overwritten while in flight.
 pub struct D3d11Uploader {
@@ -107,7 +111,7 @@ impl D3d11Uploader {
             context,
             desc: rgba_texture_desc(pixels),
             bytes,
-            frames: Vec::with_capacity(3),
+            frames: Vec::with_capacity(MIN_RING_FRAMES),
             cursor: 0,
         })
     }
@@ -161,12 +165,17 @@ impl D3d11Uploader {
                 rgba.len()
             ));
         }
+        let min_frames = retained.len().saturating_add(1).max(MIN_RING_FRAMES);
         let len = self.frames.len();
-        let chosen = (0..len).find_map(|offset| {
-            let idx = (self.cursor + offset) % len;
-            let candidate = &self.frames[idx];
-            (!retained.contains(&candidate)).then_some(idx)
-        });
+        let chosen = if len < min_frames {
+            None
+        } else {
+            (0..len).find_map(|offset| {
+                let idx = (self.cursor + offset) % len;
+                let candidate = &self.frames[idx];
+                (!retained.contains(&candidate)).then_some(idx)
+            })
+        };
         let index = match chosen {
             Some(idx) => idx,
             None => {
@@ -199,21 +208,12 @@ impl D3d11Uploader {
         Ok(texture)
     }
 
-    pub(super) fn upload_pair(
-        &mut self,
-        rgba: &[u8],
-        submitted: [Option<&ID3D11Texture2D>; 2],
-    ) -> Result<ID3D11Texture2D, String> {
-        match submitted {
-            [Some(panel), Some(tab)] => self.upload_rgba(rgba, &[panel, tab]),
-            [held, None] | [None, held] => self.upload_rgba_single(rgba, held),
-        }
-    }
-
-    pub(super) fn in_use(&self, submitted: [Option<&ID3D11Texture2D>; 2]) -> bool {
+    pub(super) fn in_use<'a>(
+        &self,
+        submitted: impl IntoIterator<Item = &'a ID3D11Texture2D>,
+    ) -> bool {
         submitted
             .into_iter()
-            .flatten()
             .any(|frame| self.frames.contains(frame))
     }
 
@@ -238,11 +238,14 @@ pub struct D3d11Mirror {
     targets: Option<MirrorTargets>,
 }
 
+const MIRROR_RING_SLOTS: usize = 4;
+
 struct MirrorTargets {
     pixels: [u32; 2],
     crop: ID3D11Texture2D,
     input: ID3D11ShaderResourceView,
-    outputs: [(ID3D11Texture2D, ID3D11UnorderedAccessView); 2],
+    outputs: [(ID3D11Texture2D, ID3D11UnorderedAccessView); MIRROR_RING_SLOTS],
+    cursor: usize,
 }
 
 impl MirrorTargets {
@@ -278,7 +281,8 @@ impl MirrorTargets {
                 pixels,
                 crop,
                 input: input.ok_or(E_POINTER)?,
-                outputs: [output()?, output()?],
+                outputs: [output()?, output()?, output()?, output()?],
+                cursor: 0,
             })
         }
     }
@@ -354,13 +358,17 @@ impl D3d11Mirror {
             return Err(E_INVALIDARG.into());
         }
         let pixels = [region.right - region.left, region.bottom - region.top];
-        let targets = match &self.targets {
+        let targets = match &mut self.targets {
             Some(targets) if targets.pixels == pixels => targets,
             _ => self
                 .targets
                 .insert(MirrorTargets::new(&self.device, pixels)?),
         };
-        let slot = usize::from(retained == Some(&targets.outputs[0].0));
+        let slot = (0..targets.outputs.len())
+            .map(|offset| (targets.cursor + offset) % targets.outputs.len())
+            .find(|&idx| retained != Some(&targets.outputs[idx].0))
+            .unwrap_or(targets.cursor);
+        targets.cursor = (slot + 1) % targets.outputs.len();
         let (texture, output) = &targets.outputs[slot];
         let context = &self.context;
         // SAFETY: The checked box fits both textures. Unbind views before OpenVR takes the frame.
@@ -456,6 +464,14 @@ mod tests {
             ..region
         };
         let second = mirror.convert(&source, &shifted, Some(&first)).unwrap();
+        let third = mirror.convert(&source, &region, Some(&second)).unwrap();
+        let fourth = mirror.convert(&source, &shifted, Some(&third)).unwrap();
+        assert_ne!(first, second);
+        assert_ne!(first, third);
+        assert_ne!(first, fourth);
+        assert_ne!(second, third);
+        assert_ne!(second, fourth);
+        assert_ne!(third, fourth);
         let bytes = readback(&up, &second);
         assert_eq!(bytes[..8], [0, 0, 0, 255, 56, 34, 12, 255]);
         let old = readback(&up, &first);
@@ -484,27 +500,28 @@ mod tests {
             0, 0, 0, 0, 64, 12, 3, 96, 0, 0, 255, 255, 9, 2, 5, 17, 0, 255, 0, 255, 250, 50, 100,
             255,
         ];
-        let tab = uploader.upload_pair(&pixels, [None, None]).unwrap();
+        let tab = uploader.upload_rgba(&pixels, &[]).unwrap();
         let original = pixels;
-        let mut panel = None;
-        let mut previous = pixels;
+        let mut recent: Vec<(ID3D11Texture2D, [u8; 24])> = Vec::new();
         for red in 1..=8 {
             pixels[4] = red;
-            let next = uploader
-                .upload_pair(&pixels, [panel.as_ref(), Some(&tab)])
-                .unwrap();
-            assert_eq!(readback(&uploader, &next), pixels);
-            if let Some(old) = &panel {
-                assert_eq!(readback(&uploader, old), previous);
+            let mut retained: Vec<&ID3D11Texture2D> = vec![&tab];
+            if let Some((last, _)) = recent.last() {
+                retained.push(last);
             }
-            panel = Some(next);
-            previous = pixels;
+            let next = uploader.upload_rgba(&pixels, &retained).unwrap();
+            assert_eq!(readback(&uploader, &next), pixels);
+            for (older, expected) in recent.iter().rev().take(2) {
+                assert_ne!(older, &next);
+                assert_eq!(readback(&uploader, older), *expected);
+            }
+            recent.push((next, pixels));
         }
         assert_eq!(readback(&uploader, &tab), original);
-        assert!(uploader.in_use([None, Some(&tab)]));
-        assert!(uploader.in_use([panel.as_ref(), None]));
+        assert!(uploader.in_use([&tab]));
+        assert!(uploader.in_use([&recent.last().unwrap().0]));
         let mut other = uploader.clone_for_pixels([3, 2]).unwrap();
         let mirror = other.upload_rgba(&pixels, &[]).unwrap();
-        assert!(!uploader.in_use([None, Some(&mirror)]));
+        assert!(!uploader.in_use([&mirror]));
     }
 }

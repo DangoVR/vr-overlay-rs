@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::collections::hash_map::Entry;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::mem::{offset_of, size_of};
@@ -18,7 +19,7 @@ mod dashboard;
 mod input;
 
 use super::{
-    Config, ControllerRole, DashboardConfig, Geometry, Hit, HmdMatrix34, InputConfig,
+    Config, ControllerRole, DashboardConfig, FloatingRay, Geometry, Hit, HmdMatrix34, InputConfig,
     IntersectionParams, IntersectionResult, Matrix, OVERLAY_FLAG_IS_PREMULTIPLIED,
     OVERLAY_FLAG_SEND_DISCRETE_SCROLL, OVERLAY_INPUT_METHOD_MOUSE, OVERLAY_INPUT_METHOD_NONE, Ray,
     TRACKING_UNIVERSE_STANDING,
@@ -201,10 +202,47 @@ const _: () = {
     assert!(offset_of!(OverlayTable, hide_keyboard) == 77 * size_of::<Slot>());
 };
 
+const SUBMITTED_RING_CAPACITY: usize = 3;
+
+pub(super) struct SubmittedRing<T>(VecDeque<T>);
+
+impl<T> Default for SubmittedRing<T> {
+    fn default() -> Self {
+        Self(VecDeque::new())
+    }
+}
+
+impl<T> SubmittedRing<T> {
+    fn is_some(&self) -> bool {
+        !self.0.is_empty()
+    }
+
+    fn push(&mut self, item: T) {
+        if self.0.len() == SUBMITTED_RING_CAPACITY {
+            self.0.pop_front();
+        }
+        self.0.push_back(item);
+    }
+
+    #[cfg(windows)]
+    fn latest(&self) -> Option<&T> {
+        self.0.back()
+    }
+
+    #[cfg(windows)]
+    fn iter(&self) -> impl Iterator<Item = &T> {
+        self.0.iter()
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
 #[cfg(windows)]
-type Submitted = ID3D11Texture2D;
+pub(super) type Submitted = SubmittedRing<ID3D11Texture2D>;
 #[cfg(target_os = "linux")]
-type Submitted = ();
+pub(super) type Submitted = SubmittedRing<()>;
 
 /// Exclusive access shared by clients linked against this crate. An independent
 /// OpenVR client must hold this from before initialization until after shutdown.
@@ -643,7 +681,7 @@ impl LiveHandles {
 /// A surface keeps its host alive. Only overlays created by the host are destroyed on drop.
 pub struct OverlaySurfaceHandle {
     handle: u64,
-    submitted: Option<Submitted>,
+    submitted: Submitted,
     mouse: dashboard::Mouse,
     keyboard: RefCell<dashboard::Keyboard>,
     host: Rc<HostInner>,
@@ -654,7 +692,7 @@ impl OverlaySurfaceHandle {
         host.handles.borrow_mut().claim(handle, ownership)?;
         Ok(Self {
             handle,
-            submitted: None,
+            submitted: Submitted::default(),
             mouse: dashboard::Mouse::default(),
             keyboard: RefCell::default(),
             host: Rc::clone(host),
@@ -667,7 +705,7 @@ impl OverlaySurfaceHandle {
 
     #[cfg(windows)]
     pub fn submitted_texture(&self) -> Option<&ID3D11Texture2D> {
-        self.submitted.as_ref()
+        self.submitted.latest()
     }
 
     pub fn set_width(&self, meters: f32) -> Result<(), String> {
@@ -768,11 +806,11 @@ impl OverlaySurfaceHandle {
             kind: TEXTURE_DIRECTX,
             color_space: COLOR_SPACE_GAMMA,
         };
-        // SAFETY: Retain `texture` in `self.submitted` until replaced or cleared.
+        // SAFETY: Retain recent textures in `self.submitted` until rotated out or cleared.
         check("SetOverlayTexture", unsafe {
             ((*self.host.api).set_texture)(self.handle, &raw)
         })?;
-        self.submitted = Some(texture);
+        self.submitted.push(texture);
         Ok(())
     }
 
@@ -796,11 +834,11 @@ impl OverlaySurfaceHandle {
         })?;
         #[cfg(target_os = "linux")]
         {
-            self.submitted = Some(());
+            self.submitted.push(());
         }
         #[cfg(windows)]
         {
-            self.submitted = None;
+            self.submitted.clear();
         }
         Ok(())
     }
@@ -816,14 +854,14 @@ impl OverlaySurfaceHandle {
 
     pub fn clear_texture(&mut self) -> Result<(), String> {
         #[cfg(target_os = "linux")]
-        if self.submitted.is_none() {
+        if !self.submitted.is_some() {
             return Ok(());
         }
         // SAFETY: Only release `self.submitted` once OpenVR reports ClearOverlayTexture succeeded.
         check("ClearOverlayTexture", unsafe {
             ((*self.host.api).clear_texture)(self.handle)
         })?;
-        self.submitted = None;
+        self.submitted.clear();
         Ok(())
     }
 
@@ -917,7 +955,7 @@ pub struct Overlay {
     anchor: Anchor,
     handle: u64,
     shown: bool,
-    submitted: Option<Submitted>,
+    submitted: Submitted,
     pixels: [u32; 2],
     bytes: usize,
     #[cfg(windows)]
@@ -937,9 +975,9 @@ fn check(operation: &str, error: i32) -> Result<(), String> {
     }
 }
 
-fn clear_submission<T>(submitted: &mut Option<T>, clear: impl FnOnce() -> i32) {
+fn clear_submission<T>(submitted: &mut SubmittedRing<T>, clear: impl FnOnce() -> i32) {
     if submitted.is_some() && clear() == 0 {
-        *submitted = None;
+        submitted.clear();
     }
 }
 
@@ -1002,7 +1040,7 @@ impl Overlay {
             anchor: Anchor::default(),
             handle,
             shown: false,
-            submitted: None,
+            submitted: Submitted::default(),
             pixels: config.pixels,
             bytes: bytes as usize,
             #[cfg(windows)]
@@ -1085,16 +1123,66 @@ impl Overlay {
         unsafe { ((*self.api).dashboard_visible)() }
     }
 
-    /// Selection starts capture before the first texture is visible. A floating tab
-    /// can stay visible after the dashboard closes.
+    /// Selection starts capture while the dashboard is open even before the first
+    /// texture is visible. A floated tab stays visible after the dashboard closes.
     pub fn dashboard_overlay_visible(&self) -> bool {
         self.dashboard.as_ref().is_some_and(|tab| {
             // SAFETY: The session owns the table and the main dashboard handle.
             unsafe {
                 let api = &*self.api;
-                (api.visible)(tab.main) || (api.active_dashboard)(tab.main)
+                (api.visible)(tab.main)
+                    || ((api.dashboard_visible)() && (api.active_dashboard)(tab.main))
             }
         })
+    }
+
+    /// True when the dashboard tab is visible in the world while the SteamVR dashboard is closed.
+    pub fn dashboard_floating_visible(&self) -> bool {
+        self.dashboard.as_ref().is_some_and(|tab| {
+            // SAFETY: The session owns the table and the main dashboard handle.
+            unsafe {
+                let api = &*self.api;
+                !(api.dashboard_visible)() && (api.visible)(tab.main)
+            }
+        })
+    }
+
+    /// Raycast both controllers against a floated dashboard tab when the SteamVR dashboard
+    /// is closed. Call [`Self::poll_input`] first on the same tick.
+    pub fn dashboard_floating_rays(&self) -> Option<[Option<FloatingRay>; 2]> {
+        let tab = self.dashboard.as_ref()?;
+        let input = self.input.as_ref()?;
+        // SAFETY: The session owns the overlay table and main dashboard handle.
+        let api = unsafe { &*self.api };
+        // SAFETY: The session owns the system table for the lifetime of `self`.
+        let system = unsafe { &*self.system };
+        // SAFETY: Both queries read live OpenVR session state without out-pointers.
+        if unsafe {
+            (api.dashboard_visible)() || !(api.visible)(tab.main) || !(system.input_available)()
+        } {
+            return None;
+        }
+        let hands = input.sample()?;
+        Some(hands.map(|hand| {
+            let hand = hand?;
+            let params = IntersectionParams::from_pose(&hand.tip);
+            let mut result = IntersectionResult::default();
+            // SAFETY: `params` and `result` match OpenVR's C ABI layouts.
+            let hit = unsafe { (api.compute_intersection)(tab.main, &params, &mut result) };
+            let point = hit.then(|| result.top_left_uv()).flatten();
+            Some(FloatingRay {
+                ray: Ray {
+                    point,
+                    down: hand.down,
+                },
+                distance: if point.is_some() {
+                    result.distance
+                } else {
+                    f32::INFINITY
+                },
+                scroll: if point.is_some() { hand.scroll } else { 0.0 },
+            })
+        }))
     }
 
     /// Whether this is the selected tab. A selected tab can be hidden with the dashboard.
@@ -1183,11 +1271,12 @@ impl Overlay {
                     self.uploader.insert(uploader)
                 }
             };
-            let tab = self
-                .dashboard
-                .as_ref()
-                .and_then(|tab| tab.submitted.as_ref());
-            uploader.upload_pair(rgba, [self.submitted.as_ref(), tab])?
+            let mut retained = Vec::with_capacity(SUBMITTED_RING_CAPACITY * 2);
+            retained.extend(self.submitted.iter());
+            if let Some(tab) = &self.dashboard {
+                retained.extend(tab.submitted.iter());
+            }
+            uploader.upload_rgba(rgba, &retained)?
         };
         self.submit(rgba, dashboard)
     }
@@ -1220,11 +1309,11 @@ impl Overlay {
                 kind: TEXTURE_DIRECTX,
                 color_space: COLOR_SPACE_GAMMA,
             };
-            // SAFETY: Retain the D3D11 texture until replacement or ClearOverlayTexture.
+            // SAFETY: Retain recent D3D11 textures until rotated out or ClearOverlayTexture.
             check("SetOverlayTexture", unsafe {
                 (api.set_texture)(handle, &texture)
             })?;
-            *submitted = Some(image);
+            submitted.push(image);
         }
         #[cfg(target_os = "linux")]
         {
@@ -1233,7 +1322,7 @@ impl Overlay {
             check("SetOverlayRaw", unsafe {
                 (api.set_raw)(handle, image.as_mut_ptr().cast(), width, height, 4)
             })?;
-            *submitted = Some(());
+            submitted.push(());
         }
         if !dashboard && !self.shown {
             // SAFETY: The floating handle has a submitted frame.
@@ -1278,8 +1367,9 @@ impl Overlay {
             let tab = self
                 .dashboard
                 .as_ref()
-                .and_then(|tab| tab.submitted.as_ref());
-            if !uploader.in_use([self.submitted.as_ref(), tab]) {
+                .into_iter()
+                .flat_map(|tab| tab.submitted.iter());
+            if !uploader.in_use(self.submitted.iter().chain(tab)) {
                 self.uploader = None;
             }
         }
@@ -1347,12 +1437,28 @@ mod tests {
 
     #[test]
     fn failed_clear_retains_the_texture_only_until_the_next_success() {
-        let mut submitted = Some(Rc::new(()));
-        let texture = Rc::downgrade(submitted.as_ref().unwrap());
+        let mut submitted = SubmittedRing::default();
+        let first = Rc::new(());
+        let first_weak = Rc::downgrade(&first);
+        submitted.push(first);
+        let second = Rc::new(());
+        let second_weak = Rc::downgrade(&second);
+        submitted.push(second);
+        let third = Rc::new(());
+        let third_weak = Rc::downgrade(&third);
+        submitted.push(third);
+        let fourth = Rc::new(());
+        submitted.push(fourth);
+        // Pushing a 4th frame rotates out the oldest (first), while keeping 3 recent textures live.
+        assert!(first_weak.upgrade().is_none());
+        assert!(second_weak.upgrade().is_some());
+        assert!(third_weak.upgrade().is_some());
         clear_submission(&mut submitted, || 1);
-        assert!(texture.upgrade().is_some());
+        assert!(second_weak.upgrade().is_some());
+        assert!(third_weak.upgrade().is_some());
         clear_submission(&mut submitted, || 0);
-        assert!(texture.upgrade().is_none());
+        assert!(second_weak.upgrade().is_none());
+        assert!(third_weak.upgrade().is_none());
         clear_submission(&mut submitted, || panic!("texture already cleared"));
     }
 

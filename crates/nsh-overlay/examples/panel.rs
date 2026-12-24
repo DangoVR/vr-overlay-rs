@@ -38,15 +38,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 name: c"Break timer",
                 pixels: PIXELS,
                 dashboard: None,
-                input: Some(InputConfig {
-                    manifest: &Path::new(env!("CARGO_MANIFEST_DIR"))
-                        .join("examples/timer/input/actions.json"),
-                    set: c"/actions/timer",
-                    aim: c"/actions/timer/in/aim",
-                    click: c"/actions/timer/in/click",
-                    menu: None,
-                    haptic: Some(c"/actions/timer/out/haptic"),
-                }),
+                input: Some(
+                    InputConfig::new(
+                        &Path::new(env!("CARGO_MANIFEST_DIR"))
+                            .join("examples/timer/input/actions.json"),
+                        c"/actions/timer",
+                        c"/actions/timer/in/aim",
+                        c"/actions/timer/in/click",
+                    )
+                    .with_haptic(c"/actions/timer/out/haptic"),
+                ),
             },
             Geometry {
                 width: 1.2,

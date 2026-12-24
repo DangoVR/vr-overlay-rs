@@ -518,6 +518,10 @@ impl Capture {
             return Ok(None);
         };
         let size = lease.frame()?.ContentSize()?;
+        if size.Width <= 0 || size.Height <= 0 {
+            lease.close()?;
+            return Ok(None);
+        }
         if size != self.pool_size {
             lease.close()?;
             self.pool.Recreate(&self.device, FORMAT, 2, size)?;
@@ -526,7 +530,15 @@ impl Capture {
             self.client = None;
             return Ok(None);
         }
-        let client = Client::measure(self.target.hwnd, size)?;
+        let client = match Client::measure(self.target.hwnd, size) {
+            Ok(client) => client,
+            Err(_) if self.target.visible().is_ok() => {
+                // During restore or resize animations DWM bounds can briefly disagree with the frame.
+                lease.close()?;
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
         self.client = Some(client);
         Ok(Some(Frame { lease, client }))
     }

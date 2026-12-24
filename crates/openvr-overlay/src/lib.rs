@@ -26,10 +26,18 @@ use std::path::Path;
 mod pointer;
 pub use pointer::{Cursor, Pointer};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ray {
     pub point: Option<[f32; 2]>,
     pub down: bool,
+}
+
+/// Controller raycast sample against a floated dashboard overlay.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FloatingRay {
+    pub ray: Ray,
+    pub distance: f32,
+    pub scroll: f32,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -70,6 +78,40 @@ pub struct InputConfig<'a> {
     pub click: &'a CStr,
     pub menu: Option<&'a CStr>,
     pub haptic: Option<&'a CStr>,
+    pub scroll: Option<&'a CStr>,
+}
+
+impl<'a> InputConfig<'a> {
+    #[must_use]
+    pub const fn new(manifest: &'a Path, set: &'a CStr, aim: &'a CStr, click: &'a CStr) -> Self {
+        Self {
+            manifest,
+            set,
+            aim,
+            click,
+            menu: None,
+            haptic: None,
+            scroll: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn with_menu(mut self, menu: &'a CStr) -> Self {
+        self.menu = Some(menu);
+        self
+    }
+
+    #[must_use]
+    pub const fn with_haptic(mut self, haptic: &'a CStr) -> Self {
+        self.haptic = Some(haptic);
+        self
+    }
+
+    #[must_use]
+    pub const fn with_scroll(mut self, scroll: &'a CStr) -> Self {
+        self.scroll = Some(scroll);
+        self
+    }
 }
 
 /// Row-major 3x4 OpenVR transform matrix (`HmdMatrix34_t`).
@@ -115,6 +157,18 @@ impl Default for IntersectionParams {
     }
 }
 
+impl IntersectionParams {
+    /// Build a standing-space ray pointing along the controller pose's `-Z` axis.
+    #[must_use]
+    pub fn from_pose(pose: &HmdMatrix34) -> Self {
+        Self {
+            source: [pose[0][3], pose[1][3], pose[2][3]],
+            direction: [-pose[0][2], -pose[1][2], -pose[2][2]],
+            origin: TRACKING_UNIVERSE_STANDING,
+        }
+    }
+}
+
 /// Output of `IVROverlay::ComputeOverlayIntersection` (`VROverlayIntersectionResults_t`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -123,6 +177,19 @@ pub struct IntersectionResult {
     pub normal: [f32; 3],
     pub uv: [f32; 2],
     pub distance: f32,
+}
+
+impl IntersectionResult {
+    /// Convert OpenVR's bottom-left overlay UVs to validated top-left normalized coordinates.
+    #[must_use]
+    pub fn top_left_uv(&self) -> Option<[f32; 2]> {
+        if !self.distance.is_finite() || self.distance <= 0.0 {
+            return None;
+        }
+        let u = self.uv[0];
+        let v = 1.0 - self.uv[1];
+        ((0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v)).then_some([u, v])
+    }
 }
 
 type Matrix = HmdMatrix34;
@@ -234,5 +301,57 @@ mod tests {
             let result = Overlay::connect(config, PANEL, false);
             assert!(matches!(result, Err(error) if error.contains("texture")));
         }
+    }
+
+    #[test]
+    fn intersection_helpers_convert_pose_and_top_left_uv() {
+        let pose = [
+            [0.0, 0.0, 1.0, 2.0],
+            [0.0, 1.0, 0.0, 1.6],
+            [-1.0, 0.0, 0.0, 3.0],
+        ];
+        let params = IntersectionParams::from_pose(&pose);
+        assert_eq!(params.source, [2.0, 1.6, 3.0]);
+        assert_eq!(params.direction, [-1.0, 0.0, 0.0]);
+        assert_eq!(params.origin, TRACKING_UNIVERSE_STANDING);
+
+        let hit = IntersectionResult {
+            uv: [0.25, 0.75],
+            distance: 1.2,
+            ..Default::default()
+        };
+        assert_eq!(hit.top_left_uv(), Some([0.25, 0.25]));
+        assert_eq!(
+            IntersectionResult {
+                distance: 0.0,
+                ..hit
+            }
+            .top_left_uv(),
+            None
+        );
+        assert_eq!(
+            IntersectionResult {
+                uv: [1.1, 0.5],
+                ..hit
+            }
+            .top_left_uv(),
+            None
+        );
+    }
+
+    #[test]
+    fn input_config_builders_populate_optional_actions() {
+        let cfg = InputConfig::new(
+            Path::new("actions.json"),
+            c"/actions/main",
+            c"/actions/main/in/aim",
+            c"/actions/main/in/click",
+        )
+        .with_menu(c"/actions/main/in/menu")
+        .with_haptic(c"/actions/main/out/haptic")
+        .with_scroll(c"/actions/main/in/scroll");
+        assert_eq!(cfg.menu, Some(c"/actions/main/in/menu"));
+        assert_eq!(cfg.haptic, Some(c"/actions/main/out/haptic"));
+        assert_eq!(cfg.scroll, Some(c"/actions/main/in/scroll"));
     }
 }

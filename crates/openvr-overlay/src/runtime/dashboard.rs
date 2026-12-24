@@ -66,7 +66,7 @@ const _: () = {
 pub(super) struct Dashboard {
     pub(super) main: u64,
     thumbnail: u64,
-    pub(super) submitted: Option<Submitted>,
+    pub(super) submitted: Submitted,
     scale: [f32; 2],
     mouse: Mouse,
 }
@@ -94,7 +94,7 @@ impl Dashboard {
         let tab = Self {
             main,
             thumbnail,
-            submitted: None,
+            submitted: Submitted::default(),
             scale: pixels.map(|side| side as f32),
             mouse: Mouse::default(),
         };

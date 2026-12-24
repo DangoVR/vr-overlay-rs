@@ -124,6 +124,17 @@ impl Surface {
         )? {
             return Ok(false);
         }
+        if let Some(transition) = self.awaiting_gpu_transition {
+            let now = self.clock.now();
+            if now.saturating_duration_since(transition.started_at()) < FIRST_GPU_FRAME_WAIT
+                && self.sources.keys().any(|&id| self.scene.visible(id))
+            {
+                // Keep `dirty` set so the new UI and fresh GPU frame submit together.
+                self.dirty = true;
+                return Ok(false);
+            }
+            self.awaiting_gpu_transition = None;
+        }
         #[cfg(windows)]
         let shared = self.texture(dashboard);
         let pending_gpu = {
@@ -163,7 +174,8 @@ impl Surface {
         #[cfg(not(windows))]
         let frame = Frame::Rgba(self.rgba()?);
         if !current() {
-            self.suspend();
+            // Keep the GPU compositor and DX12 worker warm; re-composite on the newer revision.
+            self.dirty = true;
             return Ok(false);
         }
         let result = match frame {

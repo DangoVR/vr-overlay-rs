@@ -12,6 +12,8 @@ use ::windows::core::{Interface, Result as WinResult};
 use nsh_engine::shader::SharedTexture;
 use tiny_skia::{IntRect, Pixmap};
 
+const MIN_OUTPUT_RING: usize = 4;
+
 pub(super) struct Compositor {
     device: ID3D11Device5,
     context: ID3D11DeviceContext4,
@@ -21,8 +23,9 @@ pub(super) struct Compositor {
     front: ID2D1Bitmap1,
     rings: [(f32, ID2D1SolidColorBrush); 2],
     imported: Option<Imported>,
-    displayed: [Option<Output>; 2],
-    spare: Option<Output>,
+    outputs: Vec<Output>,
+    displayed: [Option<usize>; 2],
+    cursor: usize,
 }
 
 struct Output {
@@ -161,8 +164,9 @@ impl Compositor {
                 front,
                 rings,
                 imported: None,
+                outputs: Vec::with_capacity(MIN_OUTPUT_RING),
                 displayed: [None, None],
-                spare: None,
+                cursor: 0,
             })
         };
         init().map_err(|e| format!("create Direct2D overlay compositor: {e}"))
@@ -206,11 +210,26 @@ impl Compositor {
         let view = imported
             .bitmap(&self.device, dc, shared)
             .map_err(|e| format!("open GpuView texture: {e}"))?;
-        let output = match self.spare.take() {
-            Some(output) => output,
-            None => Output::new(&self.device, dc, self.size)
-                .map_err(|e| format!("create OpenVR render target: {e}"))?,
+        let target_ring = self
+            .displayed
+            .iter()
+            .flatten()
+            .count()
+            .saturating_add(3)
+            .max(MIN_OUTPUT_RING);
+        let slot = if self.outputs.len() < target_ring {
+            let output = Output::new(&self.device, dc, self.size)
+                .map_err(|e| format!("create OpenVR render target: {e}"))?;
+            self.outputs.push(output);
+            self.outputs.len() - 1
+        } else {
+            let len = self.outputs.len();
+            (0..len)
+                .map(|offset| (self.cursor + offset) % len)
+                .find(|&idx| self.displayed[0] != Some(idx) && self.displayed[1] != Some(idx))
+                .expect("output ring always has a non-displayed slot")
         };
+        let output = &self.outputs[slot];
         let bounds = D2D_RECT_F {
             left: x as f32,
             top: y as f32,
@@ -255,9 +274,10 @@ impl Compositor {
                 .map_err(|e| format!("signal GpuView fence: {e}"))?;
             self.context.Flush();
         }
-        // Only the replaced handle's previous target is free for the next draw.
+        // Rotate across the ring so SteamVR never reads a texture being rewritten.
         let texture = output.texture.clone();
-        self.spare = self.displayed[usize::from(dashboard)].replace(output);
+        self.displayed[usize::from(dashboard)] = Some(slot);
+        self.cursor = (slot + 1) % self.outputs.len();
         Ok(texture)
     }
 }

@@ -151,6 +151,7 @@ mod tests {
             tip,
             down,
             changed: true,
+            scroll: 0.0,
         })
     }
 

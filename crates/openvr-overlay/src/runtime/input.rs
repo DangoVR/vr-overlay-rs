@@ -20,7 +20,7 @@ pub(super) struct InputTable {
     source: GetHandle,
     update: unsafe extern "system" fn(*mut ActiveSet, u32, u32) -> i32,
     digital: unsafe extern "system" fn(u64, *mut Digital, u32, u64) -> i32,
-    _analog: Slot,
+    analog: unsafe extern "system" fn(u64, *mut Analog, u32, u64) -> i32,
     pose_relative_to_now:
         unsafe extern "system" fn(u64, i32, f32, *mut PoseAction, u32, u64) -> i32,
     _before_haptic: [Slot; 13],
@@ -82,6 +82,7 @@ pub(super) struct Hand {
     pub tip: Matrix,
     pub down: bool,
     pub changed: bool,
+    pub scroll: f32,
 }
 
 #[repr(C)]
@@ -102,15 +103,33 @@ struct Digital {
     time: f32,
 }
 
+#[repr(C)]
+#[derive(Default)]
+struct Analog {
+    active: bool,
+    origin: u64,
+    x: f32,
+    y: f32,
+    z: f32,
+    dx: f32,
+    dy: f32,
+    dz: f32,
+    time: f32,
+}
+
 const _: () = {
     assert!(offset_of!(InputTable, update) == 4 * size_of::<Slot>());
     assert!(offset_of!(InputTable, digital) == 5 * size_of::<Slot>());
+    assert!(offset_of!(InputTable, analog) == 6 * size_of::<Slot>());
     assert!(offset_of!(InputTable, pose_relative_to_now) == 7 * size_of::<Slot>());
     assert!(offset_of!(InputTable, haptic) == 21 * size_of::<Slot>());
     assert!(offset_of!(Digital, changed) == 17 && offset_of!(Digital, time) == 20);
     assert!(size_of::<ActiveSet>() == 32 && size_of::<TrackedPose>() == 80);
     assert!(size_of::<PoseAction>() == 96 && offset_of!(PoseAction, pose) == 16);
     assert!(size_of::<Digital>() == 24 && offset_of!(Digital, down) == 16);
+    assert!(size_of::<Analog>() == 48 && offset_of!(Analog, origin) == 8);
+    assert!(offset_of!(Analog, x) == 16 && offset_of!(Analog, y) == 20);
+    assert!(offset_of!(Analog, dy) == 32 && offset_of!(Analog, time) == 40);
 };
 
 pub(super) struct Input {
@@ -120,6 +139,7 @@ pub(super) struct Input {
     click: u64,
     menu: Option<u64>,
     haptic: Option<u64>,
+    scroll: Option<u64>,
     hands: [u64; 2],
     updated: Cell<bool>,
     menu_released: Cell<bool>,
@@ -171,6 +191,9 @@ impl Input {
             menu: config.menu.and_then(|name| handle(table.action, name).ok()),
             haptic: config
                 .haptic
+                .and_then(|name| handle(table.action, name).ok()),
+            scroll: config
+                .scroll
                 .and_then(|name| handle(table.action, name).ok()),
             updated: Cell::new(false),
             menu_released: Cell::new(false),
@@ -225,7 +248,8 @@ impl Input {
         Some(self.hands.map(|hand| {
             let mut aim = PoseAction::default();
             let mut click = Digital::default();
-            // SAFETY: Both buffers match the declared action types and use the same hand source.
+            let mut scroll = Analog::default();
+            // SAFETY: Buffers match the declared action types and use the same hand source.
             unsafe {
                 if (api.pose_relative_to_now)(
                     self.aim,
@@ -239,8 +263,13 @@ impl Input {
                 {
                     return None;
                 }
+                if let Some(action) = self.scroll
+                    && (api.analog)(action, &mut scroll, size_of::<Analog>() as u32, hand) != 0
+                {
+                    scroll.active = false;
+                }
             }
-            Hand::from_actions(aim, click)
+            Hand::from_actions(aim, click, scroll)
         }))
     }
 }
@@ -251,14 +280,20 @@ fn fresh_press(released: &Cell<bool>, state: &Digital) -> bool {
 }
 
 impl Hand {
-    fn from_actions(aim: PoseAction, click: Digital) -> Option<Self> {
+    fn from_actions(aim: PoseAction, click: Digital, scroll: Analog) -> Option<Self> {
         if !aim.active || !click.active {
             return None;
         }
+        let scroll = if scroll.active && scroll.y.is_finite() {
+            scroll.y.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
         Some(Self {
             tip: *aim.pose.matrix()?,
             down: click.down,
             changed: click.changed,
+            scroll,
         })
     }
 
@@ -358,7 +393,8 @@ mod tests {
                 down,
                 ..Default::default()
             };
-            let ray = Hand::from_actions(aim, click).map(|hand| hand.ray(&pose, panel));
+            let ray = Hand::from_actions(aim, click, Analog::default())
+                .map(|hand| hand.ray(&pose, panel));
             pointer.sample([None, ray], [400, 200], |_| Some((0, "start")))
         };
         assert_eq!(sample(true, false).0.hand, Some(1));
@@ -389,7 +425,7 @@ mod tests {
                 down: active,
                 ..Default::default()
             };
-            Hand::from_actions(aim, click)
+            Hand::from_actions(aim, click, Analog::default())
         };
         let panel = Geometry {
             width: 1.0,
@@ -431,5 +467,72 @@ mod tests {
         pose.valid = true;
         pose.connected = false;
         assert_eq!(pose.matrix_running_ok(), None);
+    }
+
+    #[test]
+    fn analog_scroll_clamps_active_values_and_ignores_inactive_or_non_finite() {
+        let aim = PoseAction {
+            active: true,
+            pose: TrackedPose {
+                valid: true,
+                connected: true,
+                transform: HEAD,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let click = Digital {
+            active: true,
+            ..Default::default()
+        };
+        let active = |y| Analog {
+            active: true,
+            y,
+            ..Default::default()
+        };
+        assert_eq!(
+            Hand::from_actions(aim, click, Analog::default())
+                .unwrap()
+                .scroll,
+            0.0
+        );
+        let aim = PoseAction {
+            active: true,
+            pose: TrackedPose {
+                valid: true,
+                connected: true,
+                transform: HEAD,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let click = Digital {
+            active: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            Hand::from_actions(aim, click, active(1.5)).unwrap().scroll,
+            1.0
+        );
+        let aim = PoseAction {
+            active: true,
+            pose: TrackedPose {
+                valid: true,
+                connected: true,
+                transform: HEAD,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let click = Digital {
+            active: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            Hand::from_actions(aim, click, active(f32::NAN))
+                .unwrap()
+                .scroll,
+            0.0
+        );
     }
 }

@@ -404,6 +404,7 @@ impl Surface {
         dashboard: bool,
     ) -> Result<bool, String> {
         self.resize(overlay.pixels())?;
+        let floating = dashboard && overlay.dashboard_floating_visible();
         let open = if dashboard {
             overlay.dashboard_overlay_visible()
         } else {
@@ -424,8 +425,14 @@ impl Surface {
                 self.suspend();
             }
         }
-        let rays = if dashboard {
+        let rays = if dashboard && !floating {
             [overlay.dashboard_ray(open), None]
+        } else if floating {
+            let _ = overlay.dashboard_input(false);
+            overlay
+                .dashboard_floating_rays()
+                .map(|hands| hands.map(|hit| hit.map(|h| h.ray)))
+                .unwrap_or_default()
         } else if open {
             overlay
                 .pointers(|point| self.hit(point))
@@ -436,8 +443,9 @@ impl Surface {
         if !open {
             return Ok(false);
         }
-        if let Some((hand, click)) = self.point(rays, !dashboard)
-            && let Some(hand) = if dashboard {
+        let show_tips = !dashboard || floating;
+        if let Some((hand, click)) = self.point(rays, show_tips)
+            && let Some(hand) = if dashboard && !floating {
                 overlay.dashboard_hand()
             } else {
                 Some(hand)
