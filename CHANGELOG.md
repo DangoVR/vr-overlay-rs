@@ -1,5 +1,9 @@
 # Changelog
 
+## [v0.2.2](https://github.com/DangoVR/vr-overlay-rs/releases/tag/v0.2.2) (2026-12-31)
+
+- `nsh-overlay` supports Native Shell 0.12.0.
+
 ## [v0.2.1](https://github.com/DangoVR/vr-overlay-rs/releases/tag/v0.2.1) (2026-12-28)
 
 - `nsh-overlay` supports Native Shell 0.11.1.
